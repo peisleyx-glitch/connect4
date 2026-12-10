@@ -145,7 +145,7 @@ input[type=range]{width:100%;accent-color:var(--board)}
 .livewrap video{display:block;width:100%;height:auto}
 .livewrap canvas{position:absolute;left:0;top:0;width:100%;height:100%}
 .scan-actions{display:flex;gap:8px;flex-wrap:wrap}
-.scan-actions .btn{flex:1;justify-content:center;min-height:44px}
+.scan-actions .btn{flex:1 1 calc(50% - 8px);justify-content:center;min-height:44px}
 
 /* ---------- Phone layout ---------- */
 .gear,.sheet-head,.scrim{display:none}
@@ -198,7 +198,7 @@ input[type=range]{width:100%;accent-color:var(--board)}
 @media (orientation:landscape) and (max-height:600px){
   body{padding-block:6px 0}
   .layout{grid-template-columns:minmax(0,1fr);gap:0}
-  .top{position:absolute;top:8px;right:max(16px,env(safe-area-inset-right,0px));margin:0;z-index:6;width:auto}
+  .top{position:absolute;top:14px;right:calc(max(16px,env(safe-area-inset-right,0px)) + 10px);margin:0;z-index:6;width:auto}
   .top h1{display:none}
   .stage{display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-areas:"board verdict" "board actions";grid-template-rows:auto 1fr;gap:8px 16px;align-items:start}
   .boardwrap{grid-area:board;width:calc((100dvh - 92px) * var(--cols) / var(--rows));max-width:none;margin:0}
@@ -210,6 +210,8 @@ input[type=range]{width:100%;accent-color:var(--board)}
   .scan.open{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-areas:"head head" "canvas best" "canvas msg" "canvas actions" "canvas note";grid-template-rows:auto auto auto auto 1fr;gap:8px 16px;align-content:start}
   .scan-head{grid-area:head} .scan-best{grid-area:best} #scanMsg{grid-area:msg} .scan-actions{grid-area:actions} #scanNote{grid-area:note}
   #scanCanvas,.livewrap{grid-area:canvas;align-self:start}
+  #scanNote{display:none}
+  .scan-best .turn-disc{display:none}
   #scanCanvas{max-height:calc(94dvh - 70px)}
 }
 @media (max-width:640px) and (prefers-reduced-motion:reduce){.panel,.scrim{transition:none}}
@@ -323,6 +325,7 @@ input[type=range]{width:100%;accent-color:var(--board)}
   <div class="scan-actions">
     <button class="btn primary" id="retake"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8a2 2 0 0 1 2-2h2l1.5-2h7L17 6h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.6"/></svg><span>Take photo</span></button>
     <button class="btn" id="liveBtn" hidden>Start live</button>
+    <button class="btn" id="lockBtn" hidden>Lock grid</button>
     <button class="btn" id="swapCol">Swap colours</button>
   </div>
   <p class="note" id="scanNote"></p>
@@ -803,6 +806,7 @@ function layoutCells(q,C,R){
     const p=map(iu+(c+.5)/C*(1-2*iu), iv+(R-1-r+.5)/R*(1-2*iv));
     cells[r*C+c]={x:p[0],y:p[1],rad};
   }
+  cells.tops=[]; for(let c=0;c<C;c++) cells.tops.push(map(iu+(c+.5)/C*(1-2*iu),-.05));
   return cells;
 }
 function readGrid(d,W,H,cells){
@@ -856,19 +860,34 @@ function paintCells(x,cells,grid,k,ox,oy,lw){
     else{ x.lineWidth=lw; x.setLineDash([lw*2,lw*2]); x.strokeStyle='rgba(255,255,255,.8)'; x.stroke(); x.setLineDash([]); }
   }
 }
-function paintQuad(x,q,k,ox,oy,lw){
+function paintQuad(x,q,k,ox,oy,lw,col){
   x.beginPath(); q.forEach((p,i)=>{ const X=(p[0]-ox)*k, Y=(p[1]-oy)*k; i?x.lineTo(X,Y):x.moveTo(X,Y); }); x.closePath();
-  x.lineWidth=lw; x.strokeStyle='#3ddc84'; x.stroke();
+  x.lineWidth=lw; x.strokeStyle=col||'#3ddc84'; x.stroke();
+}
+const ordinal=n=>n+(['th','st','nd','rd'][(n%100>10&&n%100<14)?0:(n%10<4?n%10:0)]);
+function hintCol(){ if(!G||G.winner||G.full) return -1; if(!(S.hints==='both'||G.toMove===S.me)) return -1; return bestCol(); }
+/* number every column (counted from the left of the picture) and mark the one to play */
+function paintLabels(x,cells,k,ox,oy,best,lw){
+  const tops=cells.tops; if(!tops) return;
+  const r=Math.max(7,cells[0].rad*k*1.6);
+  x.textAlign='center'; x.textBaseline='middle';
+  for(let c=0;c<tops.length;c++){
+    const isB=c===best, X=(tops[c][0]-ox)*k, Y=Math.max(r+2,(tops[c][1]-oy)*k), rr=isB?r*1.25:r;
+    x.beginPath(); x.arc(X,Y,rr,0,Math.PI*2);
+    x.fillStyle=isB?'#14894a':'rgba(10,16,40,.78)'; x.fill(); x.lineWidth=lw; x.strokeStyle='#fff'; x.stroke();
+    x.fillStyle='#fff'; x.font=`800 ${Math.round(rr*1.15)}px Inter,system-ui,sans-serif`; x.fillText(String(c+1),X,Y+rr*.05);
+    if(isB){ x.beginPath(); x.moveTo(X-rr*.6,Y+rr*1.05); x.lineTo(X+rr*.6,Y+rr*1.05); x.lineTo(X,Y+rr*1.9); x.closePath(); x.fillStyle='#14894a'; x.fill(); x.lineWidth=lw*.7; x.stroke(); }
+  }
 }
 function drawScan(){
-  const {src,q,cells,grid}=scan, xs=q.map(p=>p[0]), ys=q.map(p=>p[1]);
+  const {src,q,cells,grid}=scan, pts=q.concat(cells.tops||[]), xs=pts.map(p=>p[0]), ys=pts.map(p=>p[1]);
   const pad=Math.max(6,(Math.max(...xs)-Math.min(...xs))*.05);
   const sx=Math.max(0,Math.min(...xs)-pad), sy=Math.max(0,Math.min(...ys)-pad);
   const sw=Math.min(scan.W,Math.max(...xs)+pad)-sx, sh=Math.min(scan.H,Math.max(...ys)+pad)-sy, k=Math.min(2,760/sw);
   scanCanvas.width=Math.round(sw*k); scanCanvas.height=Math.round(sh*k);
   const x=scanCanvas.getContext('2d'); x.drawImage(src,sx,sy,sw,sh,0,0,scanCanvas.width,scanCanvas.height);
   scan.view={sx,sy,k};
-  paintQuad(x,q,k,sx,sy,3); paintCells(x,cells,grid,k,sx,sy,2.5);
+  paintQuad(x,q,k,sx,sy,3); paintCells(x,cells,grid,k,sx,sy,2.5); paintLabels(x,cells,k,sx,sy,hintCol(),2);
 }
 function applyScan(noDraw){
   if(!noDraw) drawScan();
@@ -893,6 +912,8 @@ async function runScan(f){
 }
 
 /* ---------- Live camera (only where the browser allows it) ---------- */
+const lockBtn=$('lockBtn');
+function setLockUI(){ lockBtn.hidden=!live; lockBtn.textContent=live&&live.locked?'Unlock grid':'Lock grid'; lockBtn.classList.toggle('primary',!!(live&&live.ready&&!live.locked)); }
 async function liveStart(){
   if(live) return;
   scanOpen(true); scanSay('Starting the camera…');
@@ -902,33 +923,60 @@ async function liveStart(){
   liveVideo.srcObject=stream;
   try{ await liveVideo.play(); }catch(e){}
   scanCanvas.hidden=true; liveWrap.hidden=false;
-  live={stream,src:document.createElement('canvas'),sig:'',count:0,applied:''};
+  live={stream,src:document.createElement('canvas'),sig:'',count:0,applied:'',sq:null,steady:0,ready:false,locked:null};
   live.timer=setInterval(liveTick,250);
-  $('liveBtn').textContent='Stop live';
-  scanSay('Live: point the camera at the board.');
+  $('liveBtn').textContent='Stop live'; setLockUI();
+  scanSay(`Point the camera at the board. Columns are numbered 1 to ${S.cols} from the left of the picture.`);
 }
 function liveStop(){
   if(!live) return;
   clearInterval(live.timer); live.stream.getTracks().forEach(t=>t.stop()); liveVideo.srcObject=null; live=null;
-  liveWrap.hidden=true; scanCanvas.hidden=false; $('liveBtn').textContent='Start live';
+  liveWrap.hidden=true; scanCanvas.hidden=false; liveWrap.style.maxWidth=''; $('liveBtn').textContent='Start live'; setLockUI();
+}
+function smoothQuad(q,W){
+  if(!live.sq){ live.sq=q.map(p=>p.slice()); live.steady=0; return live.sq; }
+  let move=0;
+  for(let i=0;i<4;i++){
+    const dx=q[i][0]-live.sq[i][0], dy=q[i][1]-live.sq[i][1], d=Math.hypot(dx,dy); move+=d;
+    if(d>W*.1){ live.sq[i]=q[i].slice(); } else { live.sq[i][0]+=dx*.2; live.sq[i][1]+=dy*.2; }
+  }
+  live.steady = move<W*.012 ? live.steady+1 : 0;
+  return live.sq;
 }
 function liveTick(){
   if(!live||!liveVideo.videoWidth) return;
   const vw=liveVideo.videoWidth, vh=liveVideo.videoHeight, k=Math.min(1,400/Math.max(vw,vh)), W=Math.round(vw*k), H=Math.round(vh*k);
-  if(!liveWrap.style.maxWidth) liveWrap.style.maxWidth=Math.floor(innerHeight*(matchMedia('(orientation:landscape)').matches?.7:.5)*vw/vh)+'px';
+  liveWrap.style.maxWidth=Math.floor(innerHeight*(matchMedia('(orientation:landscape)').matches?.72:.5)*vw/vh)+'px';
   const src=live.src; if(src.width!==W||src.height!==H){ src.width=W; src.height=H; }
   const x=src.getContext('2d',{willReadFrequently:true}); x.drawImage(liveVideo,0,0,W,H);
   if(liveOver.width!==W||liveOver.height!==H){ liveOver.width=W; liveOver.height=H; }
   const o=liveOver.getContext('2d'); o.clearRect(0,0,W,H);
-  const data=x.getImageData(0,0,W,H).data, fq=findQuad(data,W,H);
-  if(!fq){ live.sig=''; live.count=0; scanSay('Point the camera at the board.'); return; }
-  const cells=layoutCells(fq.q,S.cols,S.rows), grid=readGrid(data,W,H,cells);
-  scan={src,W,H,q:fq.q,cells,grid,view:null};
-  const lw=Math.max(1.5,W/220); paintQuad(o,fq.q,1,0,0,lw); paintCells(o,cells,grid,1,0,0,lw);
+  const data=x.getImageData(0,0,W,H).data;
+  if(live.locked&&(live.locked.W!==W||live.locked.H!==H||live.locked.cells.length!==S.cols*S.rows)){
+    live.locked=null; live.sq=null; setLockUI(); scanSay('The camera view changed, so the grid was unlocked. Line it up and lock it again.');
+  }
+  let q, cells;
+  if(live.locked){ q=live.locked.q; cells=live.locked.cells; }
+  else{
+    const fq=findQuad(data,W,H);
+    if(!fq){ live.sq=null; live.sig=''; live.count=0; live.ready=false; setLockUI(); scanSay('Point the camera at the board.'); return; }
+    q=smoothQuad(fq.q,W); cells=layoutCells(q,S.cols,S.rows);
+    const ready=live.steady>=6; if(ready!==live.ready){ live.ready=ready; setLockUI(); if(ready) scanSay('The grid looks steady. Tap Lock grid so it stays put.'); }
+  }
+  const grid=readGrid(data,W,H,cells);
+  scan={src,W,H,q,cells,grid,view:null};
+  const lw=Math.max(1.5,W/220); paintQuad(o,q,1,0,0,lw,live.locked?'#37c6ff':'#3ddc84'); paintCells(o,cells,grid,1,0,0,lw); paintLabels(o,cells,1,0,0,hintCol(),lw);
   const sig=grid.join('');
   if(sig===live.sig) live.count++; else{ live.sig=sig; live.count=1; }
   if(live.count>=3&&sig!==live.applied){ live.applied=sig; applyScan(true); }
 }
+lockBtn.onclick=()=>{
+  if(!live) return;
+  if(live.locked){ live.locked=null; live.sq=null; live.steady=0; live.ready=false; setLockUI(); scanSay('Unlocked. Line the board up again.'); return; }
+  if(!live.sq||!scan) return;
+  live.locked={q:live.sq.map(p=>p.slice()),cells:layoutCells(live.sq,S.cols,S.rows),W:live.src.width,H:live.src.height};
+  setLockUI(); scanSay('Grid locked. Keep the phone still now. Tap Unlock grid if you need to move it.','ok');
+};
 if(liveOK) $('liveBtn').hidden=false;
 $('liveBtn').onclick=()=>{ live?liveStop():liveStart(); };
 liveWrap.addEventListener('click',()=>{ if(!live) return; const had=scan; liveStop(); if(had) drawScan(); });
@@ -939,7 +987,7 @@ $('scanClose').onclick=()=>scanOpen(false); scanScrim.onclick=()=>scanOpen(false
 $('swapCol').onclick=()=>{ S.swap=!S.swap; save(); if(scan) applyScan(!!live); };
 shot.addEventListener('change',async()=>{
   const f=shot.files&&shot.files[0]; shot.value=''; if(!f) return; liveStop();
-  $('scanNote').textContent=`Reading a ${S.cols} × ${S.rows} board (change this in Settings). Red and yellow pieces on a blue board work best. The board can be a bit tilted, but keep all of it in the photo.`;
+  $('scanNote').textContent=`Reading a ${S.cols} × ${S.rows} board (change this in Settings). Red and yellow pieces on a blue board work best. The board can be a bit tilted, but keep all of it in the photo. Columns are numbered from the left of the picture.`;
   scanOpen(true); scanSay('Reading the board…');
   try{ await runScan(f); }catch(err){ scanSay("I couldn't open that photo. Try again.",'err'); }
 });
@@ -954,7 +1002,10 @@ scanCanvas.addEventListener('click',e=>{
 });
 /* mirror the verdict into the scan sheet */
 new MutationObserver(()=>{
-  $('scanBest').textContent=$('headline').textContent; $('scanSub').textContent=$('sub').textContent;
+  const hl=$('headline').textContent, mm=hl.match(/column (\d+)/);
+  $('scanBest').textContent=hl;
+  $('scanSub').textContent=(mm?`That is the ${ordinal(+mm[1])} column from the left of the picture. `:'')+$('sub').textContent;
+  if(scan&&!live&&scanSheet.classList.contains('open')&&scan.view) drawScan();
   $('scanDisc').style.setProperty('--pc',$('turnDisc').style.getPropertyValue('--pc'));
 }).observe($('verdict'),{childList:true,subtree:true,characterData:true,attributes:true});
 
