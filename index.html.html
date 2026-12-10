@@ -140,13 +140,16 @@ input[type=range]{width:100%;accent-color:var(--board)}
 .scan-best{display:flex;gap:12px;align-items:center;min-height:44px}
 .scan-best .turn-disc{width:34px;height:34px}
 .scan-h{font-family:var(--display);font-weight:800;font-size:20px;line-height:1.15}
-#scanCanvas{width:100%;height:auto;border-radius:10px;display:block;background:var(--field);touch-action:manipulation;cursor:pointer;min-height:60px}
+#scanCanvas{width:auto;max-width:100%;height:auto;max-height:52dvh;margin-inline:auto;border-radius:10px;display:block;background:var(--field);touch-action:manipulation;cursor:pointer;min-height:60px}
+.livewrap{position:relative;width:100%;margin-inline:auto;border-radius:10px;overflow:hidden;background:#000;cursor:pointer}
+.livewrap video{display:block;width:100%;height:auto}
+.livewrap canvas{position:absolute;left:0;top:0;width:100%;height:100%}
 .scan-actions{display:flex;gap:8px;flex-wrap:wrap}
 .scan-actions .btn{flex:1;justify-content:center;min-height:44px}
 
 /* ---------- Phone layout ---------- */
 .gear,.sheet-head,.scrim{display:none}
-@media (max-width:640px){
+@media (max-width:640px), (orientation:landscape) and (max-height:600px){
   body{font-size:16px;padding-block:8px 0;-webkit-tap-highlight-color:transparent}
   .top{margin-bottom:8px;flex-wrap:nowrap;align-items:center;justify-content:space-between}
   h1{font-size:22px}
@@ -189,6 +192,25 @@ input[type=range]{width:100%;accent-color:var(--board)}
   input[type=color]{width:46px;height:40px}
   .btn{min-height:42px}
   .panel .btn{min-height:40px}
+}
+
+/* ---------- Phone held sideways ---------- */
+@media (orientation:landscape) and (max-height:600px){
+  body{padding-block:6px 0}
+  .layout{grid-template-columns:minmax(0,1fr);gap:0}
+  .top{position:absolute;top:8px;right:max(16px,env(safe-area-inset-right,0px));margin:0;z-index:6;width:auto}
+  .top h1{display:none}
+  .stage{display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-areas:"board verdict" "board actions";grid-template-rows:auto 1fr;gap:8px 16px;align-items:start}
+  .boardwrap{grid-area:board;width:calc((100dvh - 92px) * var(--cols) / var(--rows));max-width:none;margin:0}
+  .verdict{grid-area:verdict;padding-right:112px}
+  .actions{grid-area:actions;position:static;box-shadow:none;background:transparent;padding:0}
+  .chip{min-height:34px;padding:2px 0 4px}
+  .chip .n{font-size:10px}
+  .legend{display:none}
+  .scan.open{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-areas:"head head" "canvas best" "canvas msg" "canvas actions" "canvas note";grid-template-rows:auto auto auto auto 1fr;gap:8px 16px;align-content:start}
+  .scan-head{grid-area:head} .scan-best{grid-area:best} #scanMsg{grid-area:msg} .scan-actions{grid-area:actions} #scanNote{grid-area:note}
+  #scanCanvas,.livewrap{grid-area:canvas;align-self:start}
+  #scanCanvas{max-height:calc(94dvh - 70px)}
 }
 @media (max-width:640px) and (prefers-reduced-motion:reduce){.panel,.scrim{transition:none}}
 
@@ -295,6 +317,7 @@ input[type=range]{width:100%;accent-color:var(--board)}
 <section class="scan" id="scanSheet" role="dialog" aria-modal="true" aria-label="Scan the board">
   <div class="scan-head"><strong>Scan the board</strong><button class="btn" id="scanClose">Close</button></div>
   <div class="scan-best"><div class="turn-disc" id="scanDisc"></div><div><div class="scan-h" id="scanBest">Reading…</div><div class="sub" id="scanSub"></div></div></div>
+  <div class="livewrap" id="liveWrap" hidden><video id="liveVideo" playsinline muted autoplay></video><canvas id="liveOver"></canvas></div>
   <canvas id="scanCanvas" aria-label="Detected board. Tap a circle to change it."></canvas>
   <p class="msg" id="scanMsg"></p>
   <div class="scan-actions">
@@ -540,7 +563,7 @@ function pcVar(p){ return p===1?'var(--p1)':'var(--p2)'; }
 function renderBoard(animate){
   document.documentElement.style.setProperty('--p1',S.c1);
   document.documentElement.style.setProperty('--p2',S.c2);
-  wrap.style.setProperty('--cols',S.cols);
+  wrap.style.setProperty('--cols',S.cols); wrap.style.setProperty('--rows',S.rows);
   const {C,R,cells}=G;
   const winSet=new Set(G.line||[]);
   const bf=document.createDocumentFragment(); cellEls=new Array(C*R);
@@ -714,44 +737,88 @@ document.addEventListener('keydown',e=>{
 });
 
 
-/* ---------- Scan the board from a photo ---------- */
+/* ---------- Scan the board from a photo or the live camera ---------- */
 const shot=$('shot'), scanSheet=$('scanSheet'), scanScrim=$('scanScrim'), scanCanvas=$('scanCanvas'), scanMsg=$('scanMsg');
-let scan=null;
+const liveWrap=$('liveWrap'), liveVideo=$('liveVideo'), liveOver=$('liveOver');
+let scan=null, live=null;
+const framed=(()=>{ try{ return window.top!==window.self; }catch(e){ return true; } })();
+const liveOK=!framed&&!!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia);
 function scanOpen(o){ if(!o) liveStop(); scanSheet.classList.toggle('open',o); scanScrim.classList.toggle('show',o); }
 function scanSay(t,cls){ scanMsg.textContent=t; scanMsg.className='msg '+(cls||''); }
-function hsv(r,g,b){ r/=255; g/=255; b/=255; const mx=Math.max(r,g,b), mn=Math.min(r,g,b), d=mx-mn; let h=0;
-  if(d){ if(mx===r) h=((g-b)/d+6)%6; else if(mx===g) h=(b-r)/d+2; else h=(r-g)/d+4; h*=60; } return [h, mx?d/mx:0, mx]; }
+
+/* colour maths without allocating (runs on every pixel) */
+let HH=0,SS=0,VV=0;
+function hsvI(r,g,b){
+  const mx=r>g?(r>b?r:b):(g>b?g:b), mn=r<g?(r<b?r:b):(g<b?g:b), d=mx-mn;
+  VV=mx/255; SS=mx?d/mx:0; let h=0;
+  if(d){ if(mx===r) h=((g-b)/d+6)%6; else if(mx===g) h=(b-r)/d+2; else h=(r-g)/d+4; h*=60; }
+  HH=h;
+}
 async function loadImg(f){
-  if(window.createImageBitmap){ try{ return await createImageBitmap(f); }catch(e){} }
+  if(window.createImageBitmap){
+    try{ return await createImageBitmap(f,{imageOrientation:'from-image'}); }catch(e){}
+    try{ return await createImageBitmap(f); }catch(e){}
+  }
   return await new Promise((res,rej)=>{ const u=URL.createObjectURL(f), im=new Image(); im.onload=()=>{URL.revokeObjectURL(u);res(im);}; im.onerror=rej; im.src=u; });
 }
-function findBoard(d,W,H){
-  const col=new Uint32Array(W), row=new Uint32Array(H); let total=0;
-  for(let y=0,i=0;y<H;y++) for(let x=0;x<W;x++,i+=4){
-    const q=hsv(d[i],d[i+1],d[i+2]);
-    if(q[0]>=190&&q[0]<=262&&q[1]>=.4&&q[2]>=.2){ col[x]++; row[y]++; total++; }
+/* find the blue board and its four corners, so a tilted or turned board still works */
+function findQuad(d,W,H){
+  const m=new Uint8Array(W*H), col=new Uint32Array(W), row=new Uint32Array(H); let total=0;
+  for(let y=0,i=0,j=0;y<H;y++) for(let x=0;x<W;x++,i+=4,j++){
+    hsvI(d[i],d[i+1],d[i+2]);
+    if(HH>=190&&HH<=262&&SS>=.4&&VV>=.2){ m[j]=1; col[x]++; row[y]++; total++; }
   }
   if(total<W*H*.02) return null;
-  const span=a=>{ let m=0; for(const v of a) if(v>m) m=v; const t=m*.25; let s=0,e=a.length-1; while(s<e&&a[s]<t) s++; while(e>s&&a[e]<t) e--; return [s,e+1]; };
+  const span=a=>{ let mx=0; for(const v of a) if(v>mx) mx=v; const t=mx*.25; let s=0,e=a.length-1; while(s<e&&a[s]<t) s++; while(e>s&&a[e]<t) e--; return [s,e+1]; };
   const [x0,x1]=span(col), [y0,y1]=span(row);
   if(x1-x0<W*.2||y1-y0<H*.15) return null;
-  return {x0,y0,x1,y1};
-}
-function readGrid(d,W,H,b,C,R){
-  const m=(b.x1-b.x0)*.035, x0=b.x0+m, x1=b.x1-m, y0=b.y0+m, y1=b.y1-m;
-  const cw=(x1-x0)/C, ch=(y1-y0)/R, rad=Math.min(cw,ch)*.26, g=new Int8Array(C*R);
-  for(let r=0;r<R;r++) for(let c=0;c<C;c++){
-    const cx=x0+(c+.5)*cw, cy=y0+(R-1-r+.5)*ch; let n=0, red=0, yel=0;
-    for(let y=Math.floor(cy-rad);y<=cy+rad;y++) for(let x=Math.floor(cx-rad);x<=cx+rad;x++){
-      if(x<0||y<0||x>=W||y>=H) continue;
-      const dx=x-cx, dy=y-cy; if(dx*dx+dy*dy>rad*rad) continue;
-      const i=(y*W+x)*4, q=hsv(d[i],d[i+1],d[i+2]); n++;
-      if(q[1]>=.45&&q[2]>=.3&&(q[0]<=20||q[0]>=340)) red++;
-      else if(q[1]>=.45&&q[2]>=.4&&q[0]>=36&&q[0]<=70) yel++;
-    }
-    g[r*C+c]= n&&red/n>=.4&&red>=yel ? 1 : (n&&yel/n>=.4 ? 2 : 0);
+  let tl=null,br=null,tr=null,bl=null,a=1e9,b=-1e9,c=-1e9,e=1e9;
+  for(let y=Math.max(1,y0);y<Math.min(H-1,y1);y++) for(let x=Math.max(1,x0);x<Math.min(W-1,x1);x++){
+    const j=y*W+x; if(!m[j]||!m[j-1]||!m[j+1]||!m[j-W]||!m[j+W]) continue;
+    const s1=x+y, s2=x-y;
+    if(s1<a){a=s1;tl=[x,y];} if(s1>b){b=s1;br=[x,y];} if(s2>c){c=s2;tr=[x,y];} if(s2<e){e=s2;bl=[x,y];}
   }
-  return {g,geom:{x0,y0,cw,ch}};
+  if(!tl||!br||!tr||!bl) return null;
+  return {q:[tl,tr,br,bl]};
+}
+/* unit square (0,0)=top-left (1,1)=bottom-right to the four corners */
+function homography(q){
+  const [x0,y0]=q[0],[x1,y1]=q[1],[x2,y2]=q[2],[x3,y3]=q[3];
+  const sx=x0-x1+x2-x3, sy=y0-y1+y2-y3; let a,b,c,d,e,f,g=0,h=0;
+  if(Math.abs(sx)<1e-6&&Math.abs(sy)<1e-6){ a=x1-x0; b=x3-x0; d=y1-y0; e=y3-y0; }
+  else{
+    const dx1=x1-x2, dx2=x3-x2, dy1=y1-y2, dy2=y3-y2, den=dx1*dy2-dx2*dy1||1e-9;
+    g=(sx*dy2-dx2*sy)/den; h=(dx1*sy-sx*dy1)/den;
+    a=x1-x0+g*x1; b=x3-x0+h*x3; d=y1-y0+g*y1; e=y3-y0+h*y3;
+  }
+  c=x0; f=y0;
+  return (u,v)=>{ const w=g*u+h*v+1; return [(a*u+b*v+c)/w,(d*u+e*v+f)/w]; };
+}
+function layoutCells(q,C,R){
+  const dist=(p,r)=>Math.hypot(p[0]-r[0],p[1]-r[1]);
+  const bw=(dist(q[0],q[1])+dist(q[3],q[2]))/2, bh=(dist(q[0],q[3])+dist(q[1],q[2]))/2;
+  const iu=.035, iv=iu*bw/bh, map=homography(q);
+  const rad=Math.min(bw*(1-2*iu)/C,bh*(1-2*iv)/R)*.26, cells=[];
+  for(let r=0;r<R;r++) for(let c=0;c<C;c++){
+    const p=map(iu+(c+.5)/C*(1-2*iu), iv+(R-1-r+.5)/R*(1-2*iv));
+    cells[r*C+c]={x:p[0],y:p[1],rad};
+  }
+  return cells;
+}
+function readGrid(d,W,H,cells){
+  const g=new Int8Array(cells.length);
+  for(let n=0;n<cells.length;n++){
+    const cl=cells[n], rad=cl.rad; let tot=0, red=0, yel=0;
+    for(let y=Math.floor(cl.y-rad);y<=cl.y+rad;y++) for(let x=Math.floor(cl.x-rad);x<=cl.x+rad;x++){
+      if(x<0||y<0||x>=W||y>=H) continue;
+      const dx=x-cl.x, dy=y-cl.y; if(dx*dx+dy*dy>rad*rad) continue;
+      const i=(y*W+x)*4; hsvI(d[i],d[i+1],d[i+2]); tot++;
+      if(SS>=.45&&VV>=.3&&(HH<=20||HH>=340)) red++;
+      else if(SS>=.45&&VV>=.4&&HH>=36&&HH<=70) yel++;
+    }
+    g[n]= tot&&red/tot>=.4&&red>=yel ? 1 : (tot&&yel/tot>=.4 ? 2 : 0);
+  }
+  return g;
 }
 /* turn a photographed position into a move order the solver can use */
 function reconstruct(grid,C,R,N,first){
@@ -780,31 +847,37 @@ function reconstruct(grid,C,R,N,first){
   }
   return {error:"The pieces don't add up to a real game (the counts or a finished line look wrong). Tap the circles to fix any mistakes."};
 }
+
+function paintCells(x,cells,grid,k,ox,oy,lw){
+  for(let n=0;n<cells.length;n++){
+    const cl=cells[n], v=grid[n], slot=v?(S.swap?3-v:v):0, r=cl.rad*1.5*k;
+    x.beginPath(); x.arc((cl.x-ox)*k,(cl.y-oy)*k,r,0,Math.PI*2);
+    if(slot){ x.globalAlpha=.8; x.fillStyle=slot===1?S.c1:S.c2; x.fill(); x.globalAlpha=1; x.lineWidth=lw*2; x.strokeStyle='#fff'; x.stroke(); }
+    else{ x.lineWidth=lw; x.setLineDash([lw*2,lw*2]); x.strokeStyle='rgba(255,255,255,.8)'; x.stroke(); x.setLineDash([]); }
+  }
+}
+function paintQuad(x,q,k,ox,oy,lw){
+  x.beginPath(); q.forEach((p,i)=>{ const X=(p[0]-ox)*k, Y=(p[1]-oy)*k; i?x.lineTo(X,Y):x.moveTo(X,Y); }); x.closePath();
+  x.lineWidth=lw; x.strokeStyle='#3ddc84'; x.stroke();
+}
 function drawScan(){
-  const C=S.cols, R=S.rows, {src,box,grid,geom}=scan;
-  const pad=Math.max(6,(box.x1-box.x0)*.04);
-  const sx=Math.max(0,box.x0-pad), sy=Math.max(0,box.y0-pad), sw=Math.min(scan.W,box.x1+pad)-sx, sh=Math.min(scan.H,box.y1+pad)-sy;
-  const k=Math.min(2,760/sw);
+  const {src,q,cells,grid}=scan, xs=q.map(p=>p[0]), ys=q.map(p=>p[1]);
+  const pad=Math.max(6,(Math.max(...xs)-Math.min(...xs))*.05);
+  const sx=Math.max(0,Math.min(...xs)-pad), sy=Math.max(0,Math.min(...ys)-pad);
+  const sw=Math.min(scan.W,Math.max(...xs)+pad)-sx, sh=Math.min(scan.H,Math.max(...ys)+pad)-sy, k=Math.min(2,760/sw);
   scanCanvas.width=Math.round(sw*k); scanCanvas.height=Math.round(sh*k);
   const x=scanCanvas.getContext('2d'); x.drawImage(src,sx,sy,sw,sh,0,0,scanCanvas.width,scanCanvas.height);
   scan.view={sx,sy,k};
-  const rad=Math.min(geom.cw,geom.ch)*.4*k;
-  for(let r=0;r<R;r++) for(let c=0;c<C;c++){
-    const v=grid[r*C+c], slot=v?(S.swap?3-v:v):0;
-    const cx=(geom.x0+(c+.5)*geom.cw-sx)*k, cy=(geom.y0+(R-1-r+.5)*geom.ch-sy)*k;
-    x.beginPath(); x.arc(cx,cy,rad,0,Math.PI*2);
-    if(slot){ x.globalAlpha=.8; x.fillStyle=slot===1?S.c1:S.c2; x.fill(); x.globalAlpha=1; x.lineWidth=4; x.strokeStyle='#fff'; x.stroke(); }
-    else{ x.lineWidth=2; x.setLineDash([5,5]); x.strokeStyle='rgba(255,255,255,.75)'; x.stroke(); x.setLineDash([]); }
-  }
+  paintQuad(x,q,k,sx,sy,3); paintCells(x,cells,grid,k,sx,sy,2.5);
 }
-function applyScan(){
-  drawScan();
+function applyScan(noDraw){
+  if(!noDraw) drawScan();
   const C=S.cols, R=S.rows, g=Int8Array.from(scan.grid,v=>v?(S.swap?3-v:v):0);
   let n1=0,n2=0; g.forEach(v=>{ if(v===1) n1++; else if(v===2) n2++; });
   const res=reconstruct(g,C,R,S.connect,S.first);
   if(res.error){ scanSay(res.error,'err'); return false; }
   S.first=res.first; S.moves=res.moves; S.redo=[]; refresh(false);
-  scanSay(`Read ${n1+n2} piece${n1+n2===1?'':'s'}. ${live?'Live: it updates when the board changes.':'Tap any circle that looks wrong to fix it.'}`,'ok');
+  scanSay(`Read ${n1+n2} piece${n1+n2===1?'':'s'}. ${live?'It updates when the board changes. Tap the picture to freeze it and fix a mistake.':'Tap any circle that looks wrong to fix it.'}`,'ok');
   return true;
 }
 async function runScan(f){
@@ -812,70 +885,72 @@ async function runScan(f){
   const k=Math.min(1,760/Math.max(iw,ih)), W=Math.round(iw*k), H=Math.round(ih*k);
   const src=document.createElement('canvas'); src.width=W; src.height=H;
   const x=src.getContext('2d',{willReadFrequently:true}); x.drawImage(im,0,0,W,H);
-  const data=x.getImageData(0,0,W,H).data, box=findBoard(data,W,H);
-  if(!box){ scan=null; scanCanvas.width=0; scanCanvas.height=0; scanSay("I couldn't find a blue board in that photo. Fill the frame with the board, hold the phone level, and avoid glare.",'err'); return; }
-  const rg=readGrid(data,W,H,box,S.cols,S.rows);
-  scan={src,W,H,box,grid:rg.g,geom:rg.geom,view:null};
+  const data=x.getImageData(0,0,W,H).data, fq=findQuad(data,W,H);
+  if(!fq){ scan=null; scanCanvas.width=0; scanCanvas.height=0; scanSay("I couldn't find a blue board in that photo. Fill the frame with the board and avoid glare.",'err'); return; }
+  const cells=layoutCells(fq.q,S.cols,S.rows);
+  scan={src,W,H,q:fq.q,cells,grid:readGrid(data,W,H,cells),view:null};
   applyScan();
 }
-$('scanBtn').onclick=()=>{ if(liveOK){ liveStart(); } else shot.click(); };
 
 /* ---------- Live camera (only where the browser allows it) ---------- */
-const framed=(()=>{ try{ return window.top!==window.self; }catch(e){ return true; } })();
-const liveOK=!framed && !!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia);
-let live=null;
 async function liveStart(){
   if(live) return;
   scanOpen(true); scanSay('Starting the camera…');
   let stream;
   try{ stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}},audio:false}); }
   catch(e){ scanSay("The camera isn't allowed. Allow it in your browser, or use Take photo.",'err'); return; }
-  const v=document.createElement('video'); v.muted=true; v.playsInline=true; v.srcObject=stream;
-  try{ await v.play(); }catch(e){}
-  live={stream,v,src:document.createElement('canvas'),sig:'',count:0,applied:''};
-  live.timer=setInterval(liveTick,450);
+  liveVideo.srcObject=stream;
+  try{ await liveVideo.play(); }catch(e){}
+  scanCanvas.hidden=true; liveWrap.hidden=false;
+  live={stream,src:document.createElement('canvas'),sig:'',count:0,applied:''};
+  live.timer=setInterval(liveTick,250);
   $('liveBtn').textContent='Stop live';
   scanSay('Live: point the camera at the board.');
 }
 function liveStop(){
   if(!live) return;
-  clearInterval(live.timer); live.stream.getTracks().forEach(t=>t.stop()); live=null;
-  $('liveBtn').textContent='Start live';
+  clearInterval(live.timer); live.stream.getTracks().forEach(t=>t.stop()); liveVideo.srcObject=null; live=null;
+  liveWrap.hidden=true; scanCanvas.hidden=false; $('liveBtn').textContent='Start live';
 }
 function liveTick(){
-  if(!live||!live.v.videoWidth||live.busy) return;
-  const v=live.v, k=Math.min(1,640/Math.max(v.videoWidth,v.videoHeight)), W=Math.round(v.videoWidth*k), H=Math.round(v.videoHeight*k);
-  const src=live.src; src.width=W; src.height=H;
-  const x=src.getContext('2d',{willReadFrequently:true}); x.drawImage(v,0,0,W,H);
-  const data=x.getImageData(0,0,W,H).data, box=findBoard(data,W,H);
-  if(!box){ live.sig=''; live.count=0; scanSay('Point the camera at the board.'); return; }
-  const rg=readGrid(data,W,H,box,S.cols,S.rows);
-  scan={src,W,H,box,grid:rg.g,geom:rg.geom,view:null};
-  drawScan();
-  const sig=Array.from(rg.g).join('');
+  if(!live||!liveVideo.videoWidth) return;
+  const vw=liveVideo.videoWidth, vh=liveVideo.videoHeight, k=Math.min(1,400/Math.max(vw,vh)), W=Math.round(vw*k), H=Math.round(vh*k);
+  if(!liveWrap.style.maxWidth) liveWrap.style.maxWidth=Math.floor(innerHeight*(matchMedia('(orientation:landscape)').matches?.7:.5)*vw/vh)+'px';
+  const src=live.src; if(src.width!==W||src.height!==H){ src.width=W; src.height=H; }
+  const x=src.getContext('2d',{willReadFrequently:true}); x.drawImage(liveVideo,0,0,W,H);
+  if(liveOver.width!==W||liveOver.height!==H){ liveOver.width=W; liveOver.height=H; }
+  const o=liveOver.getContext('2d'); o.clearRect(0,0,W,H);
+  const data=x.getImageData(0,0,W,H).data, fq=findQuad(data,W,H);
+  if(!fq){ live.sig=''; live.count=0; scanSay('Point the camera at the board.'); return; }
+  const cells=layoutCells(fq.q,S.cols,S.rows), grid=readGrid(data,W,H,cells);
+  scan={src,W,H,q:fq.q,cells,grid,view:null};
+  const lw=Math.max(1.5,W/220); paintQuad(o,fq.q,1,0,0,lw); paintCells(o,cells,grid,1,0,0,lw);
+  const sig=grid.join('');
   if(sig===live.sig) live.count++; else{ live.sig=sig; live.count=1; }
-  if(live.count>=3&&sig!==live.applied){ live.applied=sig; applyScan(); }
+  if(live.count>=3&&sig!==live.applied){ live.applied=sig; applyScan(true); }
 }
 if(liveOK) $('liveBtn').hidden=false;
 $('liveBtn').onclick=()=>{ live?liveStop():liveStart(); };
+liveWrap.addEventListener('click',()=>{ if(!live) return; const had=scan; liveStop(); if(had) drawScan(); });
 
+$('scanBtn').onclick=()=>{ if(liveOK) liveStart(); else shot.click(); };
 $('retake').onclick=()=>shot.click();
 $('scanClose').onclick=()=>scanOpen(false); scanScrim.onclick=()=>scanOpen(false);
-$('swapCol').onclick=()=>{ S.swap=!S.swap; save(); if(scan) applyScan(); };
+$('swapCol').onclick=()=>{ S.swap=!S.swap; save(); if(scan) applyScan(!!live); };
 shot.addEventListener('change',async()=>{
   const f=shot.files&&shot.files[0]; shot.value=''; if(!f) return; liveStop();
-  $('scanNote').textContent=`Reading a ${S.cols} × ${S.rows} board (change this in Settings). Red and yellow pieces on a blue board work best. Hold the phone straight in front of it.`;
+  $('scanNote').textContent=`Reading a ${S.cols} × ${S.rows} board (change this in Settings). Red and yellow pieces on a blue board work best. The board can be a bit tilted, but keep all of it in the photo.`;
   scanOpen(true); scanSay('Reading the board…');
   try{ await runScan(f); }catch(err){ scanSay("I couldn't open that photo. Try again.",'err'); }
 });
 scanCanvas.addEventListener('click',e=>{
   if(!scan||!scan.view) return;
-  liveStop();
-  const rc=scanCanvas.getBoundingClientRect(), v=scan.view, gm=scan.geom;
+  const rc=scanCanvas.getBoundingClientRect(), v=scan.view;
   const ax=(e.clientX-rc.left)/rc.width*scanCanvas.width/v.k+v.sx, ay=(e.clientY-rc.top)/rc.height*scanCanvas.height/v.k+v.sy;
-  const c=Math.floor((ax-gm.x0)/gm.cw), r=S.rows-1-Math.floor((ay-gm.y0)/gm.ch);
-  if(c<0||c>=S.cols||r<0||r>=S.rows) return;
-  const i=r*S.cols+c; scan.grid[i]=(scan.grid[i]+1)%3; applyScan();
+  let best=-1, bd=1e9;
+  scan.cells.forEach((cl,i)=>{ const d=Math.hypot(cl.x-ax,cl.y-ay); if(d<bd){bd=d;best=i;} });
+  if(best<0||bd>scan.cells[best].rad*2.2) return;
+  scan.grid[best]=(scan.grid[best]+1)%3; applyScan();
 });
 /* mirror the verdict into the scan sheet */
 new MutationObserver(()=>{
